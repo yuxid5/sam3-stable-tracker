@@ -1,0 +1,27 @@
+__pycache__/
+*.pyc
+*.pyo
+*.bak*
+*.egg-info/
+.eggs/
+dist/
+build/
+
+# 大文件/运行产物
+*.mp4
+*.mov
+*.MOV
+*.avi
+*.pt
+*.pth
+*.bin
+*.onnx
+
+# output 目录下的运行产物（只保留目录结构）
+output/1_tracking_json/*.json
+output/2_clustering/
+output/3_individuals/
+
+# 系统文件
+.DS_Store
+Thumbs.db

@@ -1,0 +1,100 @@
+{
+  "_说明": "analysis.json 数据格式 — 放在每个学生的 output/3_individuals/<run>/<obj_id>/ 目录下，由 4_web_dashboard.py 读取展示",
+
+  "summary": {
+    "avg_intensity": 5.2,
+    "active_ratio": 0.68,
+    "participation_level": "A"
+  },
+
+  "timeline": [
+    {
+      "start": 0,
+      "end": 3,
+      "activity": "Warm-up stretching",
+      "intensity": 3,
+      "category": "exercise",
+      "icon": "🤸",
+      "tags": ["stretching"]
+    },
+    {
+      "start": 3,
+      "end": 7,
+      "activity": "Playing basketball with classmates",
+      "intensity": 7,
+      "category": "exercise",
+      "icon": "🏀",
+      "tags": ["basketball", "teamwork"]
+    },
+    {
+      "start": 7,
+      "end": 10,
+      "activity": "Resting and chatting",
+      "intensity": 2,
+      "category": "social",
+      "icon": "💬",
+      "tags": ["resting"]
+    }
+  ],
+
+  "badges": ["basketball_kid", "team_player"],
+
+  "_字段说明": {
+    "summary": {
+      "avg_intensity": "平均运动强度 1-10",
+      "active_ratio": "活跃时间占比 0-1（强度>=4 视为活跃）",
+      "participation_level": "参与评级 A/B/C/D"
+    },
+    "timeline": {
+      "start": "开始时间（秒）",
+      "end": "结束时间（秒）",
+      "activity": "活动描述",
+      "intensity": "该时段强度 1-10",
+      "category": "exercise / social / rest / transition",
+      "icon": "代表该活动的 emoji（🏀⚽🏐🏸🎾🤸🧘💬🚶🧍等）",
+      "tags": "相关关键词数组"
+    },
+    "badges": "从下方徽章列表中选择适用的"
+  },
+
+  "_徽章列表": {
+    "运动表现": {
+      "team_player": "团队协作 🤝",
+      "high_energy": "活力之星 ⚡（强度>=6）",
+      "consistent_effort": "持之以恒 📈",
+      "leader": "领导者 👑",
+      "endurance": "耐力达人 🏃（持续高强度>30s）",
+      "quick_recovery": "快速恢复 💪"
+    },
+    "球类运动": {
+      "basketball_kid": "篮球小子 🏀",
+      "football_kid": "足球小将 ⚽",
+      "volleyball_fan": "排球达人 🏐",
+      "badminton_player": "羽球健将 🏸",
+      "table_tennis": "乒乓高手 🏓"
+    },
+    "社交行为": {
+      "social_butterfly": "社交达人 🦋",
+      "helper": "热心助人 🙋",
+      "encourager": "啦啦队长 📣"
+    },
+    "负面行为": {
+      "troublemaker": "调皮捣蛋 😈",
+      "rule_breaker": "违规警告 ⚠️",
+      "distracted": "心不在焉 💭"
+    },
+    "消极状态": {
+      "lazy_bones": "慵懒宝宝 🦥",
+      "wallflower": "边缘观望 👀",
+      "loner": "独来独往 🚶",
+      "sleepy": "昏昏欲睡 😴"
+    },
+    "积极特质": {
+      "enthusiast": "热情满满 🔥",
+      "fast_learner": "学习能手 🎯",
+      "all_rounder": "全能选手 🌟",
+      "improver": "进步之星 📈",
+      "focus_master": "专注达人 🎯"
+    }
+  }
+}

@@ -13,6 +13,9 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 import sys; sys.path.insert(0, PROJECT_ROOT)  # 优先使用项目内的 sam3 库
 import json
 import random
+from threading import Lock
+from scripts.event_index import build_index, query_events, region_path, with_region, write_index
+from scripts.region_analysis import validate_region
 from flask import Flask, render_template_string, send_file, jsonify, send_from_directory, Response, request
 
 # ============ 配置 ============
@@ -44,6 +47,10 @@ app = Flask(__name__)
 # 全局变量
 g_data_path = None
 g_metadata = None
+g_event_index = None
+g_region_lock = Lock()
+g_panorama_frames = {}
+g_rendered_panorama = False
 g_video_path = None
 g_fps = 30.0
 g_global_stats = None
@@ -162,6 +169,7 @@ def compute_global_stats():
 
 def load_data():
     global g_data_path, g_metadata, g_video_path, g_fps
+    global g_event_index, g_panorama_frames, g_rendered_panorama
     
     if TIMESTAMP_FOLDER:
         folder_name = TIMESTAMP_FOLDER
@@ -205,6 +213,17 @@ def load_data():
     print(f"FPS: {g_fps:.2f} fps")
     print(f"Tracked Objects: {g_metadata['num_objects']}")
     
+    g_rendered_panorama = g_video_path == rendered_video
+    g_panorama_frames = {
+        frame: position for position, frame in enumerate(
+            sorted(map(int, g_metadata.get("frame_bboxes", {})))
+        )
+    }
+    try:
+        g_event_index = build_index(g_data_path, g_metadata, g_fps)
+    except (KeyError, OSError, TypeError, ValueError) as error:
+        g_event_index = None
+        print(f"Event index unavailable: {error}")
     compute_global_stats()
 
 
@@ -255,6 +274,9 @@ HTML_TEMPLATE = '''
         
         .video-panel {
             flex: 1;
+            min-width: 0;
+            min-height: 0;
+            overflow-y: auto;
             background: var(--bg-secondary);
             display: flex;
             flex-direction: column;
@@ -295,6 +317,112 @@ HTML_TEMPLATE = '''
             border-radius: 8px;
         }
         
+        .video-container { min-height: 140px; }
+        .video-container video { object-fit: contain; }
+        .region-box {
+            position: absolute;
+            border: 2px solid #ffc45a;
+            background: rgba(255, 196, 90, .12);
+            cursor: grab;
+            touch-action: none;
+        }
+        .region-box[data-dragging] { cursor: grabbing; }
+        .region-drawing-layer {
+            position: absolute;
+            inset: 0;
+            cursor: crosshair;
+            touch-action: none;
+        }
+        .event-highlight {
+            position: absolute;
+            border: 3px solid #47ffe1;
+            box-shadow: 0 0 0 1px #111;
+            pointer-events: none;
+        }
+        .event-highlight span {
+            position: absolute;
+            top: 0;
+            left: 0;
+            background: #47ffe1;
+            color: #111;
+            padding: 2px 5px;
+        }
+        .event-panel { flex-shrink: 0; margin-top: 14px; }
+        .analysis-tools {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+            gap: 12px;
+        }
+        .analysis-tool {
+            --tool-accent: var(--accent);
+            min-width: 0;
+            padding: 12px;
+            border: 1px solid var(--border);
+            border-top: 2px solid var(--tool-accent);
+            border-radius: 10px;
+            background: var(--bg-card);
+        }
+        .analysis-tool-region { --tool-accent: #ffc45a; }
+        .analysis-tool .panel-title { color: var(--tool-accent); }
+        .analysis-tool .event-controls:last-child { margin-bottom: 0; }
+        .analysis-tool .stats:empty { display: none; }
+        .event-output { margin-top: 12px; }
+        .event-output-header {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            margin-bottom: 6px;
+        }
+        .event-output-header label { display: flex; align-items: center; gap: 5px; }
+        .event-output[data-source="region"] .panel-title { color: #ffc45a; }
+        .event-controls { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+        .event-controls label { display: flex; align-items: center; gap: 5px; }
+        .event-panel button, .event-panel select {
+            font: inherit;
+            color: inherit;
+            background: var(--bg-primary);
+            border: 1px solid var(--text-secondary);
+            border-radius: 6px;
+            padding: 5px 8px;
+        }
+        .event-panel button, .event-panel summary { cursor: pointer; }
+        .event-results { max-height: 22vh; overflow: auto; }
+        .event-results details, .event-hit { margin-top: 8px; }
+        .region-table {
+            width: 100%;
+            margin-top: 10px;
+            border-collapse: collapse;
+            font-variant-numeric: tabular-nums;
+            font-size: 13px;
+        }
+        .region-table caption {
+            padding-block: 4px;
+            text-align: left;
+            font-weight: 600;
+        }
+        .region-table th, .region-table td {
+            border-bottom: 1px solid var(--border);
+            padding: 6px;
+            text-align: left;
+        }
+        .region-table thead th { color: var(--text-secondary); }
+        .region-table .region-enter { color: var(--accent); }
+        .region-table .region-exit { color: #ffc45a; }
+        .region-table button { white-space: nowrap; }
+        .region-table td { vertical-align: top; }
+        .behavior-context { min-width: 5em; overflow-wrap: anywhere; }
+        .event-results .behavior-context details { margin-top: 0; }
+        .region-behavior-list {
+            margin: 8px 0 12px 12px;
+            padding-left: 12px;
+            border-left: 2px solid var(--border);
+        }
+        .region-behavior-row { margin-top: 8px; }
+        .region-behavior-row .behavior-context { margin-top: 4px; }
+        .event-hit button { text-align: left; }
+        .event-hit p { color: var(--text-secondary); margin: 4px 0; }
         .video-loading {
             position: absolute;
             display: flex;
@@ -418,9 +546,9 @@ HTML_TEMPLATE = '''
             padding: 24px;
             display: flex;
             flex-direction: column;
-            overflow: visible;
+            min-height: 0;
             min-width: {{ modal_right_width_min }}px;
-            max-width: {{ modal_right_width_max }}px;
+            max-width: min({{ modal_right_width_max }}px, calc(100% - 306px));
         }
         
         .modal-header {
@@ -504,9 +632,12 @@ HTML_TEMPLATE = '''
             flex: 1;
             display: flex;
             flex-direction: column;
-            overflow: visible;
+            overflow-y: auto;
             min-height: 0;
+            overscroll-behavior-y: contain;
         }
+
+        .analysis-panel > * { flex-shrink: 0; }
         
         .analysis-placeholder {
             flex: 1;
@@ -744,12 +875,13 @@ HTML_TEMPLATE = '''
         
         .pie-chart-wrapper {
             display: flex;
+            flex-wrap: wrap;
             align-items: center;
             justify-content: flex-start;
             gap: 30px;
             padding: 0;
             padding-bottom: 0px;    
-            margin-top: -15px;
+            margin-top: 8px;
         }
         
         /* 饼图悬浮提示 */
@@ -888,14 +1020,6 @@ HTML_TEMPLATE = '''
         }
         
         /* 时间线 */
-        .timeline-section {
-            flex: 1;
-            display: flex;
-            flex-direction: column;
-            overflow: hidden;
-            min-height: 0;
-        }
-        
         .section-label {
             font-size: 13px;
             color: var(--text-primary);
@@ -903,16 +1027,6 @@ HTML_TEMPLATE = '''
             margin-bottom: 12px;
             flex-shrink: 0;
         }
-        
-        .timeline-scroll {
-            flex: 1;
-            overflow-y: auto;
-            padding-right: 6px;
-        }
-        
-        .timeline-scroll::-webkit-scrollbar { width: 4px; }
-        .timeline-scroll::-webkit-scrollbar-track { background: var(--bg-primary); border-radius: 2px; }
-        .timeline-scroll::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
         
         .timeline-card {
             background: var(--bg-card);
@@ -1088,6 +1202,15 @@ HTML_TEMPLATE = '''
         .int-9 { background: #ef4444; }
         .int-10 { background: #dc2626; }
         
+        @media (max-width: 720px) {
+            .container, .modal { flex-direction: column; }
+            .video-panel, .cards-panel, .modal-left, .modal-right { padding: 12px; }
+            .cards-panel { width: auto; flex: 0 0 32%; min-height: 0; }
+            .modal-left { flex: 0 0 35%; min-width: 0; min-height: 0; }
+            .modal-right { flex: 1; min-width: 0; max-width: none; width: auto !important; }
+            .modal-resizer { display: none; }
+            .pie-legend { gap: 12px; }
+        }
     </style>
 </head>
 <body>
@@ -1104,6 +1227,60 @@ HTML_TEMPLATE = '''
                 <video id="mainVideo" controls preload="metadata">
                     <source src="/video" type="video/mp4">
                 </video>
+                <div class="region-box" id="regionBox" title="Drag to move region" hidden></div>
+                <div class="region-drawing-layer" id="regionDrawingLayer" hidden></div>
+                <div class="event-highlight" id="eventHighlight" hidden><span></span></div>
+            </div>
+            <div class="event-panel">
+                <div class="analysis-tools">
+                    <section class="analysis-tool analysis-tool-region" aria-labelledby="regionTitle">
+                        <h2 class="panel-title" id="regionTitle">Region Analysis</h2>
+                        <div class="event-controls">
+                            <button type="button" id="drawRegion" disabled>Draw region</button>
+                            <button type="button" id="deleteRegion" disabled>Delete region</button>
+                        </div>
+                        <div class="event-controls">
+                            <button type="button" id="regionDuration">Who stayed longest?</button>
+                            <button type="button" id="regionCrossings">Show entries and exits</button>
+                        </div>
+                        <p class="stats" id="regionStatus" role="status"></p>
+                    </section>
+                    <section class="analysis-tool" aria-labelledby="timelineSearchTitle">
+                        <h2 class="panel-title" id="timelineSearchTitle">Timeline Event Search</h2>
+                        {% if event_presets %}
+                        <div class="event-controls">
+                            {% for preset in event_presets %}
+                            <button type="button" data-event-tag="{{ preset.tag }}" data-event-mode="{{ preset.mode }}">{{ preset.label }}</button>
+                            {% endfor %}
+                        </div>
+                        {% endif %}
+                        <div class="event-controls">
+                            <label>Event <select id="eventTag" {% if not event_tags %}disabled{% endif %}>
+                                {% for tag in event_tags %}
+                                <option value="{{ tag }}">{{ tag }}</option>
+                                {% endfor %}
+                            </select></label>
+                            <label>View <select id="eventMode">
+                                <option value="duration">Total duration</option>
+                                <option value="moments">Event times</option>
+                            </select></label>
+                            <button type="button" id="searchTimeline" {% if not event_tags %}disabled{% endif %}>Search timeline</button>
+                        </div>
+                    </section>
+                </div>
+                <section class="event-output" id="eventOutput" aria-labelledby="eventTitle">
+                    <div class="event-output-header">
+                        <h2 class="panel-title" id="eventTitle">Timeline Event Results</h2>
+                        <label>Target <select id="eventTarget">
+                            <option value="">All</option>
+                            {% for object_id in event_targets %}
+                            <option value="{{ object_id }}">#{{ object_id }}</option>
+                            {% endfor %}
+                        </select></label>
+                    </div>
+                    <p class="stats" id="eventStatus" role="status"></p>
+                    <div class="event-results" id="eventResults"></div>
+                </section>
             </div>
         </div>
         
@@ -1138,7 +1315,7 @@ HTML_TEMPLATE = '''
                 <div class="modal-header">
                     <div class="modal-title">Behavior Analysis</div>
                 </div>
-                <div class="analysis-panel" id="analysisPanel"></div>
+                <div class="analysis-panel" id="analysisPanel" tabindex="0" role="region" aria-label="Behavior Analysis"></div>
             </div>
         </div>
     </div>
@@ -1160,6 +1337,502 @@ HTML_TEMPLATE = '''
         });
         
         const mainVideo = document.getElementById('mainVideo');
+        const eventTag = document.getElementById('eventTag');
+        const eventTarget = document.getElementById('eventTarget');
+        const eventMode = document.getElementById('eventMode');
+        const eventStatus = document.getElementById('eventStatus');
+        const eventResults = document.getElementById('eventResults');
+        const eventHighlight = document.getElementById('eventHighlight');
+        let currentRequest;
+        let replaySelection;
+
+        function videoGeometry() {
+            if (!mainVideo.videoWidth) return null;
+            const video = mainVideo.getBoundingClientRect();
+            const container = mainVideo.parentElement.getBoundingClientRect();
+            const scale = Math.min(video.width / mainVideo.videoWidth,
+                                   video.height / mainVideo.videoHeight);
+            if (!(scale > 0)) return null;
+            const left = video.left + (video.width - mainVideo.videoWidth * scale) / 2;
+            const top = video.top + (video.height - mainVideo.videoHeight * scale) / 2;
+            return {left, top, x: left - container.left, y: top - container.top, scale};
+        }
+
+        function drawEventHighlight() {
+            eventHighlight.hidden = true;
+            if (!replaySelection || mainVideo.seeking || !mainVideo.videoWidth) return;
+            const { event, fps } = replaySelection;
+            if (Math.floor(mainVideo.currentTime * fps) !== Math.floor(event.replay_time * fps)) return;
+            const geometry = videoGeometry();
+            if (!geometry) return;
+            const { x, y, scale } = geometry;
+            const [x1, y1, x2, y2] = event.bbox;
+            eventHighlight.style.left = x + x1 * scale + 'px';
+            eventHighlight.style.top = y + y1 * scale + 'px';
+            eventHighlight.style.width = (x2 - x1) * scale + 'px';
+            eventHighlight.style.height = (y2 - y1) * scale + 'px';
+            eventHighlight.firstElementChild.textContent = '#' + event.object_id;
+            eventHighlight.hidden = false;
+        }
+
+        for (const name of ['seeking', 'seeked', 'timeupdate']) {
+            mainVideo.addEventListener(name, drawEventHighlight);
+        }
+        const eventVideoResize = new ResizeObserver(() => {
+            drawEventHighlight();
+            drawRegionBox();
+        });
+        eventVideoResize.observe(mainVideo);
+        eventVideoResize.observe(mainVideo.parentElement);
+
+        function replayEvent(event, fps) {
+            const selection = { event, fps };
+            replaySelection = selection;
+            const seek = () => {
+                if (selection !== replaySelection) return;
+                mainVideo.pause();
+                if (event.source === 'region') {
+                    mainVideo.scrollIntoView({block: 'nearest'});
+                }
+                mainVideo.currentTime = event.replay_time;
+                drawEventHighlight();
+            };
+            if (mainVideo.readyState) seek();
+            else if (!mainVideo.error) mainVideo.addEventListener('loadedmetadata', seek, { once: true });
+        }
+
+        function renderBehaviorContext(behavior) {
+            const context = document.createElement('div');
+            context.className = 'behavior-context';
+            const messages = {
+                missing: 'No behavior analysis available',
+                invalid: 'Behavior analysis could not be read',
+                unknown: 'Behavior marked as unknown',
+                uncovered: 'Outside the analyzed timeline',
+            };
+            const label = behavior.status === 'matched'
+                ? behavior.tags.join(' · ') || 'Show description'
+                : messages[behavior.status];
+            if (typeof behavior.activity === 'string' && behavior.activity.trim()) {
+                const details = document.createElement('details');
+                const summary = document.createElement('summary');
+                summary.textContent = label;
+                const description = document.createElement('p');
+                description.textContent = behavior.activity;
+                details.append(summary, description);
+                context.append(details);
+            } else {
+                context.textContent = label;
+            }
+            return context;
+        }
+
+        function renderEvent(event, fps) {
+            const hit = document.createElement('div');
+            hit.className = 'event-hit';
+            const button = document.createElement('button');
+            if (event.source === 'region') {
+                const name = {enter: 'Entry', exit: 'Exit', dwell: 'Stay'}[event.tag];
+                const time = event.tag === 'dwell'
+                    ? event.start_sec.toFixed(2) + '–' + event.end_sec.toFixed(2) + ' s'
+                    : event.start_sec.toFixed(2) + ' s';
+                button.textContent = name + ' · #' + event.object_id + ' · ' + time;
+                if (event.tag === 'dwell') button.textContent += ' · ' + ((event.end_sec - event.start_sec).toFixed(2)) + ' s inside';
+            } else {
+                button.textContent = '#' + event.object_id + ' · ' + event.start_sec.toFixed(2)
+                    + '–' + event.end_sec.toFixed(2) + ' s · Replay';
+            }
+            button.addEventListener('click', () => replayEvent(event, fps));
+            hit.append(button);
+            if (event.tag === 'dwell' && event.source === 'region') {
+                const boundaries = {
+                    observation_start: 'Already inside at first observation',
+                    tracking_resumed: 'Inside when tracking resumed',
+                    observation_end: 'Still inside at end of observation',
+                    tracking_gap: 'Tracking lost while inside',
+                };
+                const notes = [boundaries[event.start_reason], boundaries[event.end_reason]].filter(Boolean);
+                if (notes.length) {
+                    const description = document.createElement('p');
+                    description.textContent = notes.join(' · ');
+                    hit.append(description);
+                }
+            }
+            if (event.behavior_segments?.length) {
+                const list = document.createElement('div');
+                list.className = 'region-behavior-list';
+                const title = document.createElement('p');
+                title.textContent = 'Behavior Inside the Region';
+                list.append(title);
+                for (const segment of event.behavior_segments) {
+                    const row = document.createElement('div');
+                    row.className = 'region-behavior-row';
+                    const replay = document.createElement('button');
+                    replay.type = 'button';
+                    replay.textContent = segment.start_sec.toFixed(2) + '–' + segment.end_sec.toFixed(2)
+                        + ' s · Time inside ' + segment.duration_sec.toFixed(2) + ' s · Replay';
+                    replay.addEventListener('click', () => replayEvent(segment, fps));
+                    row.append(replay, renderBehaviorContext(segment));
+                    list.append(row);
+                }
+                hit.append(list);
+            }
+            for (const source of event.sources) {
+                const description = document.createElement('p');
+                description.textContent = source.activity;
+                hit.append(description);
+            }
+            return hit;
+        }
+
+        async function refreshEvents() {
+            currentRequest?.abort();
+            const controller = new AbortController();
+            currentRequest = controller;
+            const params = regionQuery
+                ? new URLSearchParams({ source: 'region', ...regionQuery })
+                : new URLSearchParams({ tag: eventTag.value, mode: eventMode.value });
+            if (eventTarget.value) params.set('object_id', eventTarget.value);
+            document.getElementById('eventOutput').dataset.source = regionQuery ? 'region' : 'behavior';
+            document.getElementById('eventTitle').textContent = regionQuery ? 'Region Analysis Results' : 'Timeline Event Results';
+            eventStatus.textContent = 'Searching…';
+            eventResults.replaceChildren();
+            try {
+                const response = await fetch('/events?' + params, { signal: controller.signal });
+                const data = await response.json();
+                if (controller.signal.aborted) return;
+                if (!response.ok) throw new Error(data.error || 'Search failed');
+                if (data.source === 'region') {
+                    renderRegionResults(data);
+                    return;
+                }
+                const targets = Object.entries(data.targets);
+                const analyzed = targets.filter(([, target]) => ['analyzed', 'partial'].includes(target.status));
+                const issues = targets.filter(([, target]) => target.status !== 'analyzed')
+                    .map(([id, target]) => '#' + id + ' ' + (target.reason || 'Some periods are unknown'));
+                const coverage = analyzed.length + '/' + targets.length + ' targets analyzed';
+                let summary = coverage;
+                if (!data.label) summary += ' · No searchable event tags in this run';
+                else if (analyzed.length && !data.rows.length) {
+                    summary = 'No ' + data.label + ' events found in the analyzed targets';
+                }
+                eventStatus.textContent = [summary, ...issues].join(' · ');
+                for (const row of data.rows) {
+                    if (data.mode === 'moments') {
+                        eventResults.append(renderEvent(row, data.panorama_fps));
+                        continue;
+                    }
+                    const details = document.createElement('details');
+                    const heading = document.createElement('summary');
+                    heading.textContent = 'Rank ' + row.rank + ' · #' + row.object_id
+                        + ' · ' + row.duration_sec.toFixed(2) + ' s';
+                    details.append(heading, ...row.events.map(event => renderEvent(event, data.panorama_fps)));
+                    eventResults.append(details);
+                }
+            } catch (error) {
+                if (!controller.signal.aborted) eventStatus.textContent = error.message;
+            }
+        }
+
+        function setEventQuestion(tag, mode) {
+            regionQuery = null;
+            eventTag.value = tag;
+            eventMode.value = mode;
+            eventTarget.value = '';
+            refreshEvents();
+        }
+
+        function searchTimeline() {
+            regionQuery = null;
+            refreshEvents();
+        }
+
+        for (const control of [eventTag, eventMode]) {
+            control.addEventListener('change', searchTimeline);
+        }
+        document.getElementById('searchTimeline').addEventListener('click', searchTimeline);
+        eventTarget.addEventListener('change', refreshEvents);
+        for (const button of document.querySelectorAll('[data-event-tag]')) {
+            button.addEventListener('click', () => setEventQuestion(button.dataset.eventTag, button.dataset.eventMode));
+        }
+        const regionBox = document.getElementById('regionBox');
+        const drawingLayer = document.getElementById('regionDrawingLayer');
+        const drawButton = document.getElementById('drawRegion');
+        const deleteButton = document.getElementById('deleteRegion');
+        const regionStatus = document.getElementById('regionStatus');
+        let savedRegion = null;
+        let regionQuery = null;
+        let draftRegion = null;
+        let regionGesture = null;
+        let savingRegion = false;
+
+        function drawRegionBox() {
+            const region = draftRegion || savedRegion;
+            const geometry = videoGeometry();
+            regionBox.hidden = !region || !geometry;
+            if (regionBox.hidden) return;
+            const { x, y, scale } = geometry;
+            regionBox.style.left = x + region.left * scale + 'px';
+            regionBox.style.top = y + region.top * scale + 'px';
+            regionBox.style.width = (region.right - region.left) * scale + 'px';
+            regionBox.style.height = (region.bottom - region.top) * scale + 'px';
+        }
+
+        function createRegionTable(title, columns) {
+            const table = document.createElement('table');
+            table.className = 'region-table';
+            table.createCaption().textContent = title;
+            const header = table.createTHead().insertRow();
+            for (const column of columns) {
+                const cell = document.createElement('th');
+                cell.scope = 'col';
+                cell.textContent = column;
+                header.append(cell);
+            }
+            eventResults.append(table);
+            return table.createTBody();
+        }
+
+        function renderCrossingTables(data) {
+            const summary = createRegionTable('Crossings by Target', ['Target', 'Entries', 'Exits']);
+            const targets = Object.entries(data.targets).sort(([a], [b]) => Number(a) - Number(b));
+            for (const [id, target] of targets) {
+                const row = summary.insertRow();
+                row.insertCell().textContent = '#' + id;
+                row.insertCell().textContent = target.enter_count;
+                row.insertCell().textContent = target.exit_count;
+            }
+
+            if (!data.rows.length) return;
+            const crossings = createRegionTable('Entry and Exit Details', ['Target', 'Action', 'Source Frame', 'Time / Replay', 'Behavior at Crossing']);
+            for (const event of data.rows) {
+                const row = crossings.insertRow();
+                row.insertCell().textContent = '#' + event.object_id;
+                const action = row.insertCell();
+                action.textContent = event.tag === 'enter' ? 'Entry' : 'Exit';
+                action.className = 'region-' + event.tag;
+                row.insertCell().textContent = event.start_frame;
+                const replay = document.createElement('button');
+                replay.type = 'button';
+                replay.textContent = event.start_sec.toFixed(2) + ' s';
+                replay.setAttribute('aria-label', 'Replay #' + event.object_id + ' ' + action.textContent
+                    + ', source frame ' + event.start_frame);
+                replay.addEventListener('click', () => replayEvent(event, data.panorama_fps));
+                row.insertCell().append(replay);
+                row.insertCell().append(renderBehaviorContext(event.behavior));
+            }
+        }
+
+        function renderRegionResults(data) {
+            if (!data.region) {
+                eventStatus.textContent = 'Draw a region first.';
+                return;
+            }
+            if (regionQuery.tag === 'crossings') {
+                eventStatus.textContent = data.rows.length
+                    ? data.rows.length + (data.rows.length === 1 ? ' observed crossing' : ' observed crossings')
+                    : 'No entries or exits observed.';
+                renderCrossingTables(data);
+                return;
+            }
+            eventStatus.textContent = data.rows.length ? data.label : 'No matching region events.';
+            for (const row of data.rows) {
+                if (data.mode === 'moments') {
+                    eventResults.append(renderEvent(row, data.panorama_fps));
+                    continue;
+                }
+                const details = document.createElement('details');
+                const heading = document.createElement('summary');
+                const target = data.targets[row.object_id];
+                heading.textContent = '#' + row.object_id + ' · Rank ' + row.rank
+                    + ' · ' + row.duration_sec.toFixed(2) + ' s'
+                    + ' · ' + target.enter_count + ' entries · ' + target.exit_count + ' exits';
+                details.append(heading, ...row.events.map(event => renderEvent(event, data.panorama_fps)));
+                eventResults.append(details);
+            }
+        }
+
+        function queryRegion(tag, mode) {
+            regionQuery = {tag, mode};
+            refreshEvents();
+        }
+
+        async function requestRegion(options) {
+            const response = await fetch('/region', options);
+            const data = await response.json();
+            if (!response.ok || data.error) throw new Error(data.error || 'Could not load the region.');
+            return data.region;
+        }
+
+        function finishDrawing() {
+            const gesture = regionGesture;
+            regionGesture = null;
+            if (gesture?.element.hasPointerCapture(gesture.id)) {
+                gesture.element.releasePointerCapture(gesture.id);
+            }
+            draftRegion = null;
+            regionBox.removeAttribute('data-dragging');
+            drawingLayer.hidden = true;
+            drawButton.textContent = savedRegion ? 'Redraw region' : 'Draw region';
+            regionStatus.textContent = '';
+            drawRegionBox();
+        }
+
+        drawButton.addEventListener('click', () => {
+            if (savingRegion) return;
+            if (!drawingLayer.hidden) {
+                finishDrawing();
+                return;
+            }
+            mainVideo.pause();
+            drawingLayer.hidden = false;
+            drawButton.textContent = 'Cancel drawing';
+            regionStatus.textContent = 'Drag from one corner to the opposite corner.';
+            mainVideo.scrollIntoView({block: 'nearest'});
+        });
+
+        function originalPoint(event) {
+            const geometry = videoGeometry();
+            if (!geometry) return null;
+            return {
+                x: (event.clientX - geometry.left) / geometry.scale,
+                y: (event.clientY - geometry.top) / geometry.scale,
+            };
+        }
+
+        function clamp(value, min, max) {
+            return Math.max(min, Math.min(value, max));
+        }
+
+        function startRegionGesture(event) {
+            if (!event.isPrimary || event.button !== 0 || regionGesture || savingRegion) return;
+            const point = originalPoint(event);
+            if (!point || point.x < 0 || point.y < 0
+                || point.x >= mainVideo.videoWidth || point.y >= mainVideo.videoHeight) return;
+            const element = event.currentTarget;
+            const moving = element === regionBox;
+            regionGesture = {id: event.pointerId, element, point, moving};
+            element.setPointerCapture(event.pointerId);
+            if (moving) {
+                mainVideo.pause();
+                regionBox.setAttribute('data-dragging', '');
+            }
+        }
+
+        function updateRegionGesture(event) {
+            const point = originalPoint(event);
+            if (!point) return;
+            const {point: start, moving} = regionGesture;
+            if (moving) {
+                const width = savedRegion.right - savedRegion.left;
+                const height = savedRegion.bottom - savedRegion.top;
+                const left = clamp(savedRegion.left + point.x - start.x, 0,
+                                   mainVideo.videoWidth - width);
+                const top = clamp(savedRegion.top + point.y - start.y, 0,
+                                  mainVideo.videoHeight - height);
+                draftRegion = {left, top, right: left + width, bottom: top + height};
+            } else {
+                const x = clamp(point.x, 0, mainVideo.videoWidth);
+                const y = clamp(point.y, 0, mainVideo.videoHeight);
+                draftRegion = {left: Math.min(x, start.x), top: Math.min(y, start.y),
+                               right: Math.max(x, start.x), bottom: Math.max(y, start.y)};
+            }
+            drawRegionBox();
+        }
+
+        async function saveRegionGesture(event) {
+            if (event.pointerId !== regionGesture?.id) return;
+            updateRegionGesture(event);
+            const region = draftRegion;
+            const moving = regionGesture.moving;
+            finishDrawing();
+            if (!region || region.right - region.left < 1 || region.bottom - region.top < 1) return;
+            if (moving && region.left === savedRegion.left && region.top === savedRegion.top) return;
+            savingRegion = true;
+            draftRegion = region;
+            drawRegionBox();
+            drawButton.disabled = true;
+            deleteButton.disabled = true;
+            regionStatus.textContent = 'Saving region…';
+            try {
+                savedRegion = await requestRegion({
+                    method: 'PUT',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify(region),
+                });
+                regionStatus.textContent = '';
+                if (moving && regionQuery) refreshEvents();
+                else queryRegion('dwell', 'duration');
+            } catch (error) {
+                regionStatus.textContent = error.message;
+            } finally {
+                savingRegion = false;
+                draftRegion = null;
+                drawButton.disabled = false;
+                drawButton.textContent = savedRegion ? 'Redraw region' : 'Draw region';
+                deleteButton.disabled = !savedRegion;
+                drawRegionBox();
+            }
+        }
+
+        deleteButton.addEventListener('click', async () => {
+            if (!savedRegion || savingRegion) return;
+            finishDrawing();
+            savingRegion = true;
+            drawButton.disabled = true;
+            deleteButton.disabled = true;
+            regionStatus.textContent = 'Deleting region…';
+            try {
+                await requestRegion({method: 'DELETE'});
+                savedRegion = null;
+                if (replaySelection?.event.source === 'region') {
+                    replaySelection = null;
+                    drawEventHighlight();
+                }
+                finishDrawing();
+                if (regionQuery) refreshEvents();
+                regionStatus.textContent = 'Region deleted.';
+            } catch (error) {
+                regionStatus.textContent = error.message;
+            } finally {
+                savingRegion = false;
+                drawButton.disabled = !mainVideo.videoWidth;
+                deleteButton.disabled = !savedRegion;
+            }
+        });
+
+        for (const element of [drawingLayer, regionBox]) {
+            element.addEventListener('pointerdown', startRegionGesture);
+            element.addEventListener('pointermove', event => {
+                if (event.pointerId === regionGesture?.id) updateRegionGesture(event);
+            });
+            element.addEventListener('pointerup', saveRegionGesture);
+            for (const name of ['pointercancel', 'lostpointercapture']) {
+                element.addEventListener(name, event => {
+                    if (event.pointerId === regionGesture?.id) finishDrawing();
+                });
+            }
+        }
+        document.addEventListener('keydown', event => {
+            if (event.key === 'Escape' && (regionGesture || !drawingLayer.hidden)) finishDrawing();
+        });
+        document.getElementById('regionDuration').addEventListener('click', () => queryRegion('dwell', 'duration'));
+        document.getElementById('regionCrossings').addEventListener('click', () => queryRegion('crossings', 'moments'));
+        mainVideo.addEventListener('loadedmetadata', drawRegionBox);
+        requestRegion().then(region => {
+            savedRegion = region;
+            deleteButton.disabled = !region;
+            drawButton.textContent = region ? 'Redraw region' : 'Draw region';
+            drawRegionBox();
+        }).catch(error => {
+            regionStatus.textContent = error.message;
+        }).finally(() => {
+            if (mainVideo.videoWidth) drawButton.disabled = false;
+            else mainVideo.addEventListener('loadedmetadata', () => { drawButton.disabled = false; }, {once: true});
+        });
+
+        refreshEvents();
+
         const videoLoading = document.getElementById('videoLoading');
         const modalVideo = document.getElementById('modalVideo');
         const loadingOverlay = document.getElementById('loadingOverlay');
@@ -1734,7 +2407,7 @@ HTML_TEMPLATE = '''
                 
                 <div class="timeline-section">
                     <div class="section-label">Activity Timeline Cards <span style="color:var(--text-muted);font-size:10px;font-weight:normal;">(Click to jump to video)</span></div>
-                    <div class="timeline-scroll">${timelineCards}</div>
+                    ${timelineCards}
                 </div>
                 
                 ${badges.length > 0 ? `
@@ -1816,7 +2489,9 @@ HTML_TEMPLATE = '''
             modalVideo.load();
             
             // 显示分析按钮，而不是直接加载分析
-            document.getElementById('analysisPanel').innerHTML = renderAnalyzeButton();
+            const panel = document.getElementById('analysisPanel');
+            panel.innerHTML = renderAnalyzeButton();
+            panel.scrollTop = 0;
         }
         
         function closeModal() {
@@ -1879,7 +2554,100 @@ def index():
         badge_definitions=json.dumps(BADGE_DEFINITIONS),
         category_definitions=json.dumps(CATEGORY_DEFINITIONS),
         card_panel_width=CARD_PANEL_WIDTH,
-        card_image_scale=CARD_IMAGE_SCALE
+        card_image_scale=CARD_IMAGE_SCALE,
+        event_tags=g_event_index["tags"] if g_event_index else [],
+        event_presets=g_event_index["presets"] if g_event_index else [],
+        event_targets=sorted(object_data, key=int),
+    )
+
+
+@app.route('/region', methods=['GET', 'PUT', 'DELETE'])
+def region():
+    global g_event_index
+    if g_event_index is None:
+        return jsonify(error="The event index is unavailable."), 503
+    if request.method == 'GET':
+        return jsonify(region=g_event_index.get("region"), error=g_event_index.get("region_error"))
+
+    if request.method == 'DELETE':
+        with g_region_lock:
+            index = with_region(g_event_index, g_metadata, None)
+            try:
+                region_path(index["run_id"]).unlink(missing_ok=True)
+            except OSError:
+                app.logger.exception("Could not delete region")
+                return jsonify(error="Could not delete the region."), 500
+            g_event_index = index
+        return jsonify(region=None)
+
+    try:
+        rectangle = validate_region(request.get_json(silent=True), g_metadata)
+    except ValueError as error:
+        return jsonify(error=str(error)), 400
+    with g_region_lock:
+        index = with_region(g_event_index, g_metadata, rectangle)
+        try:
+            write_index(rectangle, region_path(index["run_id"]))
+        except OSError:
+            app.logger.exception("Could not save region")
+            return jsonify(error="Could not save the region."), 500
+        g_event_index = index
+    return jsonify(region=rectangle)
+
+
+@app.route('/events')
+def get_events():
+    index = g_event_index
+    if index is None:
+        return jsonify(error="The event index is unavailable for this run."), 503
+    source = request.args.get("source", "behavior")
+    mode = request.args.get("mode", "moments")
+    target = request.args.get("object_id")
+    if source == "region":
+        tag = request.args.get("tag", "dwell")
+        targets = index.get("region_targets", {})
+        if tag not in {"dwell", "enter", "exit", "crossings"} or (
+            mode != "moments" and (mode != "duration" or tag != "dwell")
+        ):
+            return jsonify(error="Invalid region query."), 400
+    elif source == "behavior":
+        tags = index["tags"]
+        tag = request.args.get("tag") or next(iter(tags), None)
+        targets = index["targets"]
+        if (tag is not None and tag not in tags) or mode not in {"moments", "duration"}:
+            return jsonify(error="Invalid event type or query mode."), 400
+    else:
+        return jsonify(error="Invalid event source."), 400
+    if target is not None:
+        if target not in index["targets"] and target not in targets:
+            return jsonify(error="Invalid target ID."), 400
+        targets = {target: targets[target]} if target in targets else {}
+
+    def with_replay(event):
+        frame = event["start_frame"]
+        box = g_metadata["frame_bboxes"][str(frame)][str(event["object_id"])]
+        if g_rendered_panorama:
+            replay_time = (g_panorama_frames[frame] + 0.5) / int(g_fps)
+        else:
+            replay_time = (frame + 0.5) / g_fps
+        result = dict(event, replay_time=replay_time, bbox=box)
+        if "behavior_segments" in event:
+            result["behavior_segments"] = [
+                with_replay(dict(segment, object_id=event["object_id"], source="region"))
+                for segment in event["behavior_segments"]
+            ]
+        return result
+
+    rows = query_events(index, tag, int(target) if target is not None else None, mode, source)
+    if mode == "duration":
+        rows = [dict(row, events=[with_replay(event) for event in row["events"]]) for row in rows]
+    else:
+        rows = [with_replay(event) for event in rows]
+    return jsonify(
+        label={"crossings": "Observed entries and exits", "dwell": "Time inside the region"}.get(tag, tag)
+        if source == "region" else tag,
+        mode=mode, rows=rows, targets=targets, source=source, region=index.get("region"),
+        panorama_fps=int(g_fps) if g_rendered_panorama else g_fps,
     )
 
 

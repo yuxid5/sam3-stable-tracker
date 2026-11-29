@@ -21,7 +21,7 @@ build/
 output/1_tracking_json/*.json
 output/2_clustering/
 output/3_individuals/
-
+output/4_events/
 # 系统文件
 .DS_Store
 Thumbs.db

@@ -1,0 +1,35 @@
+Analyze this student's PE class video and output JSON in the following format.
+Note: This is just a format example. Analyze the actual video content and adjust accordingly (e.g., timeline segments can be any number based on the video).
+
+{
+  "summary": {
+    "avg_intensity": 5.2,
+    "active_ratio": 0.68,
+    "participation_level": "A"
+  },
+  "timeline": [
+    {"start": 0, "end": 3, "activity": "Warm-up stretching", "intensity": 3, "category": "exercise", "icon": "🤸", "tags": ["stretching"]},
+    {"start": 3, "end": 7, "activity": "Playing basketball with classmates", "intensity": 7, "category": "exercise", "icon": "🏀", "tags": ["basketball", "teamwork"]},
+    {"start": 7, "end": 10, "activity": "Resting and chatting", "intensity": 2, "category": "social", "icon": "💬", "tags": ["resting"]}
+  ],
+  "badges": ["basketball_kid", "team_player"]
+}
+
+Field requirements:
+- avg_intensity: 1-10
+- active_ratio: 0-1 (proportion of time with intensity >= 4)
+- participation_level: A/B/C/D
+- start/end: start and end time in seconds
+- category: exercise/social/rest/transition
+- icon: emoji that best represents the specific activity (e.g., 🏀⚽🏐🏸🎾🤸🧘💬🚶🧍)
+- timeline must cover the full duration
+
+Badge list (select applicable):
+team_player, high_energy (intensity >= 6), consistent_effort, leader, endurance (sustained high intensity > 30s), quick_recovery,
+basketball_kid, football_kid, volleyball_fan, badminton_player, table_tennis,
+social_butterfly, helper (helps classmates), encourager (cheers others on),
+troublemaker (rough play/pushing), rule_breaker (violates rules), distracted (spacing out),
+lazy_bones (low effort), wallflower (watching from sidelines), loner (rarely interacts), sleepy (low energy),
+enthusiast (fully engaged), fast_learner, all_rounder (multiple sports), improver (gradual progress), focus_master
+
+Output formatted JSON only (with line breaks and indentation):

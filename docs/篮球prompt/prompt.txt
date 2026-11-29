@@ -1,0 +1,49 @@
+Analyze this cropped basketball game video of a single tracked target player and output a valid JSON object matching the schema below. Adjacent or background players may also appear in the frame, so maintain strict target discipline throughout your analysis.
+
+### 1. Core Observation & Attribution Rules
+- **Single-Target Focus**: Always describe and evaluate ONLY the primary tracked target player of this cropped clip. Do not attribute actions performed by surrounding players to the target.
+- **Visual Evidence Requirement**: Base every behavioral classification on visible court positioning, defensive stance, on-ball/off-ball tracking, contesting/blocking mechanics, or shooting form. Briefly state the specific visual cues supporting your judgment inside the `activity` description.
+- **Uncertainty Preservation**: If the target's identity or exact action is ambiguous, partially occluded, or unclear due to camera angle/motion blur, explicitly preserve that uncertainty in `activity` rather than guessing.
+
+### 2. Fixed Event Tags (`tags`)
+Use ONLY the following controlled vocabulary for the `tags` array in each timeline segment:
+- `"defense"`: General defensive engagement (e.g., maintaining a low defensive stance, sliding feet to stay in front of a ball-handler, denying an off-ball cut, or boxing out).
+- `"contest_shot"`: Must be paired with `"defense"` (i.e., `["defense", "contest_shot"]`). Use ONLY when the tracked target actively jumps, closes out, or extends an arm to contest or block an opponent's shot attempt.
+- `"shoot"`: The tracked target personally attempts a field goal or free throw (jump shot, layup, dunk, tip-in, etc.).
+- `"other"`: Clearly visible basketball or movement actions that do not fall under defense, shooting, or rest (e.g., dribbling, passing, setting an off-ball screen, cutting on offense, or securing an uncontested rebound). *Note: Rebounding and shot-contesting must be segmented separately; a rebounding motion alone cannot be used to infer that a shot contest or block occurred beforehand.*
+- `"rest"`: Explicit inactivity or stoppage (e.g., standing still during a dead ball/timeout, walking slowly on the sideline, or bending hands on knees to catch breath).
+- `"unknown"`: The target's action is visually obscured, out of frame, or impossible to determine.
+
+### 3. Timeline Segmentation & Occlusion Handling
+- Segment the video chronologically and continuously whenever the target's primary action changes.
+- Segments must start at `0`, have no gaps, have no overlaps, and cover the exact total duration of the clip (`start` and `end` as numeric seconds, e.g., `0`, `3.5`).
+- **Partial Occlusion**: If the target is briefly or partially blocked by another player, classify the segment based on the visible movement cues and note the partial occlusion and visible evidence in `activity`.
+- **Full Occlusion / Out of Frame**: If the target is completely invisible or unidentifiable for an entire segment:
+  - Set `tags` to `["unknown"]`.
+  - Explicitly note in `activity` that the target is fully invisible/occluded and requires manual review before Dashboard aggregation (e.g., `"Target completely out of frame; requires manual review"`).
+  - Do NOT guess `intensity` or `category`—set `intensity` to `null` and `category` to `null`.
+
+### 4. JSON Schema & Field Specifications
+Return a JSON object with exactly three top-level keys: `summary`, `timeline`, and `badges`.
+
+**Top-level structure:**
+```json
+{
+  "summary": {
+    "avg_intensity": <float, 1.0-10.0 or null>,
+    "active_ratio": <float, 0.0-1.0 or null>,
+    "participation_level": "<string: A | B | C | D>"
+  },
+  "timeline": [
+    {
+      "start": <number: start timestamp in seconds, starting at 0>,
+      "end": <number: end timestamp in seconds>,
+      "activity": "<string: concise description of visible action and visual evidence>",
+      "intensity": <integer 1-10, or null if tags is ["unknown"]>,
+      "category": "<string: exercise | social | rest | transition, or null if tags is ['unknown']>",
+      "icon": "<string: single representative emoji>",
+      "tags": ["<string: controlled tag from Section 2>"]
+    }
+  ],
+  "badges": ["<string: applicable badge IDs from the list below>"]
+}

@@ -1,0 +1,70 @@
+Analyze this cropped basketball game video focusing ONLY on the primary tracked player and output a valid, parseable JSON object. 
+Note: Neighboring players may appear in the frame; always distinguish and describe ONLY the tracked target. The downstream system relies on your structured output to aggregate individual scoring, list all shooting moments, and list all shot-contesting moments.
+
+STRICT ANALYSIS RULES:
+1. Target Focus & Visual Evidence:
+   - Always describe the primary tracked player. Base every judgment strictly on visible positioning, on-ball/off-ball guarding, blocking/contesting, or shooting mechanics.
+   - Explicitly state the visual evidence for each judgment inside the `activity` description (e.g., "Tracked player raises right arm to contest opponent's jump shot" or "Tracked player releases a set shot from the perimeter").
+   - Maintain uncertainty when player identity, ball trajectory, shot outcome (made vs. missed), or specific actions are unclear or partially occluded. Do not hallucinate unseen events.
+
+2. Fixed Event Tags (`tags` array):
+   Use ONLY the following predefined tags (examples are for definition only):
+   - `defense`: General defensive stance, sliding, or off-ball/on-ball guarding without a shot contest.
+   - `contest_shot`: Must be paired with `defense` (i.e., `["defense", "contest_shot"]`). Used ONLY when the tracked player visibly jumps, reaches, or closes out to actively contest or block an opponent's shot attempt.
+   - `shoot`: The tracked player visibly releases a shot attempt (layup, jump shot, hook, free throw, etc.). Note in `activity` whether the shot visibly goes in, misses, or if the outcome is out of frame/unclear.
+   - `organizing`: Dribbling to set up the offense, calling plays, or directing teammates.
+   - `rest`: Clearly standing still during a stoppage, timeout, or inactive play.
+   - `other`: Visible, identifiable basketball or movement actions not covered above (e.g., rebounding, setting a screen, cutting, running in transition, passing).
+   - `unknown`: The tracked player or their action is too blurry, heavily occluded, or completely out of frame to identify.
+   - *Segmentation Rule*: Separate rebounding (`other`) and shot contesting (`defense`, `contest_shot`) into distinct, consecutive time segments. Never infer that a block or shot contest occurred solely because the tracked player grabs a rebound.
+
+3. Timeline Segmentation & Occlusion Handling:
+   - Segment the timeline continuously by action changes, starting at `0` and covering the exact full duration of the clip without gaps or overlaps.
+   - Partial occlusion: Describe the visible body parts/cues in `activity` and assign the best-supported tag (or `unknown` if the core action is obscured).
+   - Complete invisibility / full occlusion: If the tracked player is completely invisible or unidentifiable for a segment, set `tags` to `["unknown"]`, note `"Fully occluded / out of frame - requires manual review"` in `activity`, and set `intensity` to `null` and `category` to `null` (do NOT guess intensity or category for completely unseen segments, as these require human review before Dashboard ingestion).
+
+4. Summary Metrics & Badges Calculation:
+   - `summary.avg_intensity`: Duration-weighted average of `intensity` across all valid (non-null) segments (1–10 scale, rounded to 1 decimal place).
+   - `summary.active_ratio`: Total duration of segments where `intensity >= 4` divided by the total clip duration (0–1 float, rounded to 2 decimal places).
+   - `summary.participation_level`: Grade A, B, C, or D based on the tracked player's visible engagement and effort throughout the clip.
+   - `badges`: Select ONLY from the provided Badge List below if there is direct visual evidence in the clip. Return an empty array `[]` if none apply.
+
+REQUIRED JSON SCHEMA:
+{
+  "summary": {
+    "avg_intensity": <float 1.0-10.0 or null>,
+    "active_ratio": <float 0.0-1.0>,
+    "participation_level": "<A|B|C|D>"
+  },
+  "timeline": [
+    {
+      "start": <number, seconds from 0>,
+      "end": <number, seconds>,
+      "activity": "<concise description of the tracked player's visible action and visual evidence>",
+      "intensity": <integer 1-10, or null if fully invisible/unknown>,
+      "category": "<exercise|social|rest|transition, or null if fully invisible/unknown>",
+      "icon": "<single representative emoji, e.g., 🏀🏃🛡️✋🧍❓>",
+      "tags": ["<fixed_tag_1>", "<fixed_tag_2>"]
+    }
+  ],
+  "badges": ["<applicable_badge_1>"]
+}
+
+FIELD REQUIREMENTS:
+- `avg_intensity`: 1-10 duration-weighted mean.
+- `active_ratio`: 0-1 proportion of time with `intensity >= 4`.
+- `participation_level`: A / B / C / D.
+- `start` / `end`: Numeric seconds starting from 0, contiguous, covering full video length.
+- `category`: Strictly one of `exercise`, `social`, `rest`, `transition` (or `null` only when fully invisible). For example, `defense` or `shoot` maps to `exercise`.
+- `icon`: Single emoji representing the specific activity.
+- `tags`: Array of strings strictly from: `defense`, `contest_shot`, `shoot`, `organizing`, `rest`, `other`, `unknown`.
+
+BADGE LIST (select only with clear visual evidence):
+team_player, high_energy (intensity >= 6), consistent_effort, leader, endurance (sustained high intensity > 30s), quick_recovery,
+basketball_kid, football_kid, volleyball_fan, badminton_player, table_tennis,
+social_butterfly, helper (helps classmates), encourager (cheers others on),
+troublemaker (rough play/pushing), rule_breaker (violates rules), distracted (spacing out),
+lazy_bones (low effort), wallflower (watching from sidelines), loner (rarely interacts), sleepy (low energy),
+enthusiast (fully engaged), fast_learner, all_rounder (multiple sports), improver (gradual progress), focus_master
+
+Output formatted, valid JSON only (with line breaks and indentation). Do not include markdown code fences, explanations, or any text outside the JSON object.

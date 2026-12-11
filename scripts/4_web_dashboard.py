@@ -274,6 +274,7 @@ HTML_TEMPLATE = '''
         
         .video-panel {
             flex: 1;
+            scrollbar-gutter: stable;
             min-width: 0;
             min-height: 0;
             overflow-y: auto;
@@ -301,7 +302,8 @@ HTML_TEMPLATE = '''
         .stats { font-size: 12px; color: var(--text-secondary); }
         
         .video-container {
-            flex: 1;
+            flex: none;
+            height: clamp(180px, 55vh, 680px);
             display: flex;
             align-items: center;
             justify-content: center;
@@ -317,7 +319,6 @@ HTML_TEMPLATE = '''
             border-radius: 8px;
         }
         
-        .video-container { min-height: 140px; }
         .video-container video { object-fit: contain; }
         .region-box {
             position: absolute;
@@ -388,7 +389,25 @@ HTML_TEMPLATE = '''
             padding: 5px 8px;
         }
         .event-panel button, .event-panel summary { cursor: pointer; }
-        .event-results { max-height: 22vh; overflow: auto; }
+        .event-results { overflow-x: auto; }
+        .analysis-log { margin-top: 12px; overflow-wrap: anywhere; }
+        .analysis-log ul { margin: 6px 0 0; padding-left: 20px; }
+        #eventTargetFilter[hidden] { display: none; }
+        .event-extremes {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+            gap: 8px;
+            margin-top: 10px;
+        }
+        .event-extreme {
+            min-width: 0;
+            padding: 10px 12px;
+            background: var(--bg-card);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            overflow-wrap: anywhere;
+        }
+        .event-extreme strong { display: block; margin-top: 4px; }
         .event-results details, .event-hit { margin-top: 8px; }
         .region-table {
             width: 100%;
@@ -1247,13 +1266,6 @@ HTML_TEMPLATE = '''
                     </section>
                     <section class="analysis-tool" aria-labelledby="timelineSearchTitle">
                         <h2 class="panel-title" id="timelineSearchTitle">Timeline Event Search</h2>
-                        {% if event_presets %}
-                        <div class="event-controls">
-                            {% for preset in event_presets %}
-                            <button type="button" data-event-tag="{{ preset.tag }}" data-event-mode="{{ preset.mode }}">{{ preset.label }}</button>
-                            {% endfor %}
-                        </div>
-                        {% endif %}
                         <div class="event-controls">
                             <label>Event <select id="eventTag" {% if not event_tags %}disabled{% endif %}>
                                 {% for tag in event_tags %}
@@ -1263,15 +1275,17 @@ HTML_TEMPLATE = '''
                             <label>View <select id="eventMode">
                                 <option value="duration">Total duration</option>
                                 <option value="moments">Event times</option>
+                                <option value="count">Event count</option>
                             </select></label>
                             <button type="button" id="searchTimeline" {% if not event_tags %}disabled{% endif %}>Search timeline</button>
+                            <button type="button" id="showEventStatistics" {% if not event_tags %}disabled{% endif %}>Show event statistics</button>
                         </div>
                     </section>
                 </div>
                 <section class="event-output" id="eventOutput" aria-labelledby="eventTitle">
                     <div class="event-output-header">
                         <h2 class="panel-title" id="eventTitle">Timeline Event Results</h2>
-                        <label>Target <select id="eventTarget">
+                        <label id="eventTargetFilter">Target <select id="eventTarget">
                             <option value="">All</option>
                             {% for object_id in event_targets %}
                             <option value="{{ object_id }}">#{{ object_id }}</option>
@@ -1280,6 +1294,10 @@ HTML_TEMPLATE = '''
                     </div>
                     <p class="stats" id="eventStatus" role="status"></p>
                     <div class="event-results" id="eventResults"></div>
+                    <details class="analysis-log stats" id="analysisLog" hidden>
+                        <summary>Analysis log</summary>
+                        <ul id="analysisLogEntries"></ul>
+                    </details>
                 </section>
             </div>
         </div>
@@ -1342,6 +1360,8 @@ HTML_TEMPLATE = '''
         const eventMode = document.getElementById('eventMode');
         const eventStatus = document.getElementById('eventStatus');
         const eventResults = document.getElementById('eventResults');
+        const analysisLog = document.getElementById('analysisLog');
+        const analysisLogEntries = document.getElementById('analysisLogEntries');
         const eventHighlight = document.getElementById('eventHighlight');
         let currentRequest;
         let replaySelection;
@@ -1391,9 +1411,7 @@ HTML_TEMPLATE = '''
             const seek = () => {
                 if (selection !== replaySelection) return;
                 mainVideo.pause();
-                if (event.source === 'region') {
-                    mainVideo.scrollIntoView({block: 'nearest'});
-                }
+                mainVideo.scrollIntoView({block: 'nearest'});
                 mainVideo.currentTime = event.replay_time;
                 drawEventHighlight();
             };
@@ -1485,6 +1503,25 @@ HTML_TEMPLATE = '''
             return hit;
         }
 
+        function showAnalysisLog(data, analyzedCount) {
+            const targets = Object.entries(data.targets);
+            const lines = [analyzedCount + '/' + targets.length + ' targets analyzed'];
+            if (data.mode === 'count') {
+                lines.push(data.rows.length + '/' + targets.length + ' targets with observable behavior');
+            }
+            for (const [id, target] of targets) {
+                if (target.status !== 'analyzed') {
+                    lines.push('#' + id + ' · ' + (target.reason || 'Some periods are unknown'));
+                }
+            }
+            for (const line of lines) {
+                const entry = document.createElement('li');
+                entry.textContent = line;
+                analysisLogEntries.append(entry);
+            }
+            analysisLog.hidden = false;
+        }
+
         async function refreshEvents() {
             currentRequest?.abort();
             const controller = new AbortController();
@@ -1492,11 +1529,17 @@ HTML_TEMPLATE = '''
             const params = regionQuery
                 ? new URLSearchParams({ source: 'region', ...regionQuery })
                 : new URLSearchParams({ tag: eventTag.value, mode: eventMode.value });
-            if (eventTarget.value) params.set('object_id', eventTarget.value);
+            const showingStatistics = !regionQuery && eventMode.value === 'count';
+            document.getElementById('eventTargetFilter').hidden = showingStatistics;
+            if (eventTarget.value && !showingStatistics) params.set('object_id', eventTarget.value);
             document.getElementById('eventOutput').dataset.source = regionQuery ? 'region' : 'behavior';
-            document.getElementById('eventTitle').textContent = regionQuery ? 'Region Analysis Results' : 'Timeline Event Results';
+            document.getElementById('eventTitle').textContent = showingStatistics ? 'Timeline Event Statistics'
+                : regionQuery ? 'Region Analysis Results' : 'Timeline Event Results';
             eventStatus.textContent = 'Searching…';
             eventResults.replaceChildren();
+            analysisLog.open = false;
+            analysisLog.hidden = true;
+            analysisLogEntries.replaceChildren();
             try {
                 const response = await fetch('/events?' + params, { signal: controller.signal });
                 const data = await response.json();
@@ -1506,17 +1549,18 @@ HTML_TEMPLATE = '''
                     renderRegionResults(data);
                     return;
                 }
-                const targets = Object.entries(data.targets);
-                const analyzed = targets.filter(([, target]) => ['analyzed', 'partial'].includes(target.status));
-                const issues = targets.filter(([, target]) => target.status !== 'analyzed')
-                    .map(([id, target]) => '#' + id + ' ' + (target.reason || 'Some periods are unknown'));
-                const coverage = analyzed.length + '/' + targets.length + ' targets analyzed';
-                let summary = coverage;
-                if (!data.label) summary += ' · No searchable event tags in this run';
-                else if (analyzed.length && !data.rows.length) {
-                    summary = 'No ' + data.label + ' events found in the analyzed targets';
+                const analyzedCount = Object.values(data.targets)
+                    .filter(target => ['analyzed', 'partial'].includes(target.status)).length;
+                showAnalysisLog(data, analyzedCount);
+                if (data.mode === 'count') {
+                    renderEventStatistics(data);
+                    return;
                 }
-                eventStatus.textContent = [summary, ...issues].join(' · ');
+                let message = '';
+                if (!data.label) message = 'No searchable event tags in this run';
+                else if (!analyzedCount) message = 'No analyzed targets for this query.';
+                else if (!data.rows.length) message = 'No ' + data.label + ' events found in the analyzed targets';
+                eventStatus.textContent = message;
                 for (const row of data.rows) {
                     if (data.mode === 'moments') {
                         eventResults.append(renderEvent(row, data.panorama_fps));
@@ -1534,14 +1578,6 @@ HTML_TEMPLATE = '''
             }
         }
 
-        function setEventQuestion(tag, mode) {
-            regionQuery = null;
-            eventTag.value = tag;
-            eventMode.value = mode;
-            eventTarget.value = '';
-            refreshEvents();
-        }
-
         function searchTimeline() {
             regionQuery = null;
             refreshEvents();
@@ -1551,10 +1587,11 @@ HTML_TEMPLATE = '''
             control.addEventListener('change', searchTimeline);
         }
         document.getElementById('searchTimeline').addEventListener('click', searchTimeline);
+        document.getElementById('showEventStatistics').addEventListener('click', () => {
+            eventMode.value = 'count';
+            searchTimeline();
+        });
         eventTarget.addEventListener('change', refreshEvents);
-        for (const button of document.querySelectorAll('[data-event-tag]')) {
-            button.addEventListener('click', () => setEventQuestion(button.dataset.eventTag, button.dataset.eventMode));
-        }
         const regionBox = document.getElementById('regionBox');
         const drawingLayer = document.getElementById('regionDrawingLayer');
         const drawButton = document.getElementById('drawRegion');
@@ -1578,7 +1615,7 @@ HTML_TEMPLATE = '''
             regionBox.style.height = (region.bottom - region.top) * scale + 'px';
         }
 
-        function createRegionTable(title, columns) {
+        function createResultsTable(title, columns) {
             const table = document.createElement('table');
             table.className = 'region-table';
             table.createCaption().textContent = title;
@@ -1593,8 +1630,76 @@ HTML_TEMPLATE = '''
             return table.createTBody();
         }
 
+        function renderEventStatistics(data) {
+            const {rows, label} = data;
+            eventStatus.textContent = !label ? 'No searchable event tags in this run'
+                : rows.length ? '' : 'No targets with observable behavior.';
+            if (!rows.length) return;
+
+            const extremes = document.createElement('div');
+            extremes.className = 'event-extremes';
+            for (const [heading, count] of [
+                ['Most ' + label + ' events', rows[0].event_count],
+                ['Fewest ' + label + ' events', rows[rows.length - 1].event_count],
+            ]) {
+                const card = document.createElement('div');
+                card.className = 'event-extreme';
+                const title = document.createElement('span');
+                title.className = 'stats';
+                title.textContent = heading;
+                const targets = document.createElement('strong');
+                targets.textContent = rows.filter(row => row.event_count === count)
+                    .map(row => '#' + row.object_id).join(', ');
+                const value = document.createElement('span');
+                value.textContent = (count || 'No') + ' ' + label + (count === 1 ? ' event' : ' events');
+                card.append(title, targets, value);
+                extremes.append(card);
+            }
+            eventResults.append(extremes);
+
+            const table = createResultsTable('Event Count Ranking', ['Rank', 'Target', label + ' events', 'Details']);
+            for (const row of rows) {
+                const entry = table.insertRow();
+                entry.insertCell().textContent = row.rank;
+                entry.insertCell().textContent = '#' + row.object_id;
+                entry.insertCell().textContent = row.event_count;
+
+                const toggle = document.createElement('button');
+                toggle.type = 'button';
+                toggle.textContent = 'View events';
+                toggle.setAttribute('aria-label', 'View ' + label + ' events for #' + row.object_id);
+                toggle.setAttribute('aria-expanded', 'false');
+                const detailId = 'rank-events-' + row.object_id;
+                toggle.setAttribute('aria-controls', detailId);
+                entry.insertCell().append(toggle);
+
+                const detail = table.insertRow();
+                detail.id = detailId;
+                detail.hidden = true;
+                const cell = detail.insertCell();
+                cell.colSpan = entry.cells.length;
+                const toggleDetails = () => {
+                    detail.hidden = !detail.hidden;
+                    toggle.setAttribute('aria-expanded', String(!detail.hidden));
+                    const action = detail.hidden ? 'View' : 'Hide';
+                    toggle.textContent = action + ' events';
+                    toggle.setAttribute('aria-label', action + ' ' + label + ' events for #' + row.object_id);
+                    if (!detail.hidden && !cell.hasChildNodes()) {
+                        if (row.events.length) {
+                            for (const event of row.events) {
+                                cell.append(renderEvent(event, data.panorama_fps));
+                            }
+                        } else {
+                            cell.textContent = 'No ' + label + ' events for this target.';
+                        }
+                    }
+                };
+                toggle.addEventListener('click', toggleDetails);
+            }
+        }
+
         function renderCrossingTables(data) {
-            const summary = createRegionTable('Crossings by Target', ['Target', 'Entries', 'Exits']);
+            const summary = createResultsTable('Crossings by Target', ['Target', 'Entries', 'Exits']);
             const targets = Object.entries(data.targets).sort(([a], [b]) => Number(a) - Number(b));
             for (const [id, target] of targets) {
                 const row = summary.insertRow();
@@ -1604,7 +1709,7 @@ HTML_TEMPLATE = '''
             }
 
             if (!data.rows.length) return;
-            const crossings = createRegionTable('Entry and Exit Details', ['Target', 'Action', 'Source Frame', 'Time / Replay', 'Behavior at Crossing']);
+            const crossings = createResultsTable('Entry and Exit Details', ['Target', 'Action', 'Source Frame', 'Time / Replay', 'Behavior at Crossing']);
             for (const event of data.rows) {
                 const row = crossings.insertRow();
                 row.insertCell().textContent = '#' + event.object_id;
@@ -2556,7 +2661,6 @@ def index():
         card_panel_width=CARD_PANEL_WIDTH,
         card_image_scale=CARD_IMAGE_SCALE,
         event_tags=g_event_index["tags"] if g_event_index else [],
-        event_presets=g_event_index["presets"] if g_event_index else [],
         event_targets=sorted(object_data, key=int),
     )
 
@@ -2614,7 +2718,7 @@ def get_events():
         tags = index["tags"]
         tag = request.args.get("tag") or next(iter(tags), None)
         targets = index["targets"]
-        if (tag is not None and tag not in tags) or mode not in {"moments", "duration"}:
+        if (tag is not None and tag not in tags) or mode not in {"moments", "duration", "count"}:
             return jsonify(error="Invalid event type or query mode."), 400
     else:
         return jsonify(error="Invalid event source."), 400
@@ -2639,9 +2743,9 @@ def get_events():
         return result
 
     rows = query_events(index, tag, int(target) if target is not None else None, mode, source)
-    if mode == "duration":
+    if mode in {"duration", "count"}:
         rows = [dict(row, events=[with_replay(event) for event in row["events"]]) for row in rows]
-    else:
+    elif mode == "moments":
         rows = [with_replay(event) for event in rows]
     return jsonify(
         label={"crossings": "Observed entries and exits", "dwell": "Time inside the region"}.get(tag, tag)

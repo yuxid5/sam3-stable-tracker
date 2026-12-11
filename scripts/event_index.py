@@ -146,6 +146,13 @@ def build_index(run_dir, metadata=None, fps=None):
     ):
         raise ValueError("Presets in event_config.json must specify a known tag, query mode, and display label.")
 
+    existing_queries = {(preset["tag"], preset["mode"]) for preset in presets}
+    presets = presets + [
+        {"tag": tag, "mode": "moments", "label": f"Show {tag} events"}
+        for tag in discovered_tags
+        if (tag, "moments") not in existing_queries
+    ]
+
     index = {
         "run_id": run_dir.name, "fps": fps, "targets": targets, "events": events,
         "tags": event_tags, "presets": presets, "behavior_segments": behavior_segments,
@@ -242,18 +249,29 @@ def query_events(index, tag, object_id=None, mode="moments", source="behavior"):
     by_target = defaultdict(list)
     for event in events:
         by_target[event["object_id"]].append(event)
-    rows = []
-    for target, target_events in by_target.items():
-        frame_count = sum(event["frame_count"] for event in target_events)
-        rows.append({"object_id": target, "frame_count": frame_count,
-                     "duration_sec": frame_count / index["fps"], "events": target_events})
-    rows.sort(key=lambda row: (-row["frame_count"], row["object_id"]))
+    if mode == "count":
+        rows = []
+        for target, coverage in index["targets"].items():
+            target_id = int(target)
+            if coverage.get("known_frames", 0) > 0 and (object_id is None or target_id == object_id):
+                target_events = by_target.get(target_id, [])
+                rows.append({"object_id": target_id, "event_count": len(target_events),
+                             "events": target_events})
+        metric = "event_count"
+    else:
+        rows = []
+        for target, target_events in by_target.items():
+            frame_count = sum(event["frame_count"] for event in target_events)
+            rows.append({"object_id": target, "frame_count": frame_count,
+                         "duration_sec": frame_count / index["fps"], "events": target_events})
+        metric = "frame_count"
+    rows.sort(key=lambda row: (-row[metric], row["object_id"]))
     previous_count = None
     for position, row in enumerate(rows, 1):
-        if row["frame_count"] != previous_count:
+        if row[metric] != previous_count:
             rank = position
         row["rank"] = rank
-        previous_count = row["frame_count"]
+        previous_count = row[metric]
     return rows
 
 
